@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>网址批量采集工具</title>
+  <link rel="stylesheet" href="/static/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <h1>网址批量采集工具</h1>
+    <span class="sub">输入关键词，批量采集相关网站标题、网址与摘要</span>
+  </header>
+
+  <main class="container">
+    <section class="panel">
+      <div class="form-row">
+        <label for="keywords">关键词（每行一个，或用逗号/空格分隔）</label>
+        <textarea id="keywords" rows="5" placeholder="例如：&#10;群晖 Docker 教程&#10;Home Assistant 摄像头&#10;OpenWrt 刷机"></textarea>
+      </div>
+
+      <div class="form-row inline">
+        <div>
+          <label for="provider">数据源</label>
+          <select id="provider">
+            <option value="baidu">百度网页解析（中文推荐，免密钥）</option>
+            <option value="bing-web">必应网页解析（英文/备选，免密钥）</option>
+            <option value="bing">Bing Web Search API（需配置密钥）</option>
+            <option value="duckduckgo">DuckDuckGo（免费，部分网络不可达）</option>
+          </select>
+        </div>
+        <div>
+          <label for="maxResults">每词结果数</label>
+          <input type="number" id="maxResults" min="1" max="50" value="20" />
+        </div>
+        <div>
+          <label for="delay">词间间隔(秒)</label>
+          <input type="number" id="delay" min="0" max="10" step="0.2" value="0.8" />
+        </div>
+      </div>
+
+      <div class="actions">
+        <button id="btnCollect" class="primary">开始采集</button>
+        <button id="btnExport" class="secondary" disabled>导出 CSV</button>
+        <button id="btnClear" class="ghost">清空结果</button>
+      </div>
+      <p id="status" class="status"></p>
+    </section>
+
+    <section class="panel">
+      <div class="result-head">
+        <h2>采集结果</h2>
+        <span id="summary" class="summary"></span>
+      </div>
+      <div class="table-wrap">
+        <table id="resultTable">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>关键词</th>
+              <th>标题</th>
+              <th>网址</th>
+              <th>摘要</th>
+              <th>来源</th>
+            </tr>
+          </thead>
+          <tbody id="resultBody">
+            <tr class="empty"><td colspan="6">暂无结果，输入关键词后点击「开始采集」</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
