@@ -1,0 +1,17 @@
+version: "3.8"
+
+services:
+  url-collector:
+    build: .
+    image: url-collector:latest
+    container_name: url-collector
+    restart: unless-stopped
+    ports:
+      # 左侧宿主机端口可按需修改，例如 9000:8000
+      - "8000:8000"
+    environment:
+      # 可选：使用 Bing 官方 API 时填入；不填则使用网页解析源
+      - BING_API_KEY=${BING_API_KEY:-}
+      - BING_ENDPOINT=${BING_ENDPOINT:-https://api.bing.microsoft.com/v7.0/search}
+    # 群晖上若需要时区，可取消下一行注释
+    # environment 中追加: TZ=Asia/Shanghai
