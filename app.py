@@ -20,21 +20,31 @@ from pydantic import BaseModel
 
 def _search_baidu(keyword: str, max_results: int) -> List[Dict[str, Any]]:
     """
-    百度网页解析源。注意：在服务器/容器环境下百度常返回安全验证码页导致解析为空，
-    容器部署默认使用必应解析；本机住宅网络下中文检索效果较好。
-    结果链接为 baidu.com/link?url= 跳转地址，需跟随重定向解析真实 URL。
+    百度网页解析源（预热会话模式）。
+    容器 IP 直连搜索页常被验证码墙拦截；先 GET 首页拿到 Cookie、带上完整浏览器头，
+    再进入搜索页，可显著降低被风控概率。结果链接为 baidu.com/link?url= 跳转地址，
+    复用同一会话跟随重定向解析真实 URL。
     """
     import requests
     from lxml import html as lxml_html
 
+    desktop_ua = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    )
     headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-        ),
-        "Accept-Language": "zh-CN,zh;q=0.9",
+        "User-Agent": desktop_ua,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Referer": "https://www.baidu.com/",
+        "sec-fetch-dest": "document",
+        "sec-fetch-mode": "navigate",
+        "sec-fetch-site": "same-origin",
+        "upgrade-insecure-requests": "1",
     }
     sess = requests.Session()
+    # 预热：先访问首页写入 Cookie，再请求搜索结果页
+    sess.get("https://www.baidu.com/", headers=headers, timeout=12)
     resp = sess.get(
         "https://www.baidu.com/s",
         params={"wd": keyword, "rn": max_results},
@@ -65,7 +75,7 @@ def _search_baidu(keyword: str, max_results: int) -> List[Dict[str, Any]]:
                 './/span[contains(@class,"general")]//text()'
             )).strip()
 
-        # 解析跳转链接的真实地址（不跳转失败则保留跳转链接）
+        # 解析跳转链接的真实地址（复用预热会话，失败则保留跳转链接）
         real_url = href
         if "baidu.com/link" in href:
             try:
@@ -73,6 +83,13 @@ def _search_baidu(keyword: str, max_results: int) -> List[Dict[str, Any]]:
                 real_url = redir.url
             except Exception:
                 pass
+
+        # 过滤百度站内图片/视频/笔记等特殊跳转页，只保留外部文章链接
+        if re.search(
+            r"(image\.baidu\.com|baidu\.com/sf/|baidu\.com/s\?[^\"']*pd=)",
+            real_url,
+        ):
+            continue
 
         results.append({
             "title": title,
@@ -148,51 +165,72 @@ def _search_toutiao(keyword: str, max_results: int) -> List[Dict[str, Any]]:
 
 def _search_360(keyword: str, max_results: int) -> List[Dict[str, Any]]:
     """
-    360 搜索网页解析源（备选；部分网络下可用，容器 IP 可能被反爬拦截为空）。
-    结果链接为 so.com/link?m= 前端跳转地址，跳转页正文用
-    window.location.replace("真实地址") 内嵌目标 URL，据此正则解析真实链接。
+    360 搜索移动端解析源。
+    桌面端 www.so.com 在容器 IP 下常被「访问异常」反爬墙拦截；移动端 m.so.com 风控较松，
+    结果块为 div/li.res-list，标题锚点走 m.so.com/jump?u=<编码真实地址>，解码 u= 即得外链。
+    排除推荐、相关搜索、问答、反馈等非结果块。
     """
     import requests
     from lxml import html as lxml_html
 
+    mobile_ua = (
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
+        "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+    )
     headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-        ),
+        "User-Agent": mobile_ua,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9",
+        "Referer": "https://m.so.com/",
+        "sec-fetch-dest": "document",
+        "sec-fetch-mode": "navigate",
+        "sec-fetch-site": "same-origin",
     }
-    sess = requests.Session()
-    resp = sess.get(
-        "https://www.so.com/s",
-        params={"q": keyword, "pn": max_results},
+    resp = requests.get(
+        "https://m.so.com/s",
+        params={"q": keyword},
         headers=headers,
         timeout=12,
     )
     resp.raise_for_status()
     tree = lxml_html.fromstring(resp.text)
 
+    # 非结果块特征：推荐 / 相关搜索 / 反馈 / 问答更多等
+    exclude_marks = (
+        "recommend", "rel-rec", "related", "guide-rel", "feedback", "out-rel",
+        "waterflow", "rel-search", "mso-rec", "mso-guide", "rec-nlp",
+    )
+
     results: List[Dict[str, Any]] = []
-    for item in tree.xpath('//li[contains(@class,"res-list")]'):
-        title = "".join(item.xpath('.//h3/a//text()')).strip()
-        href = "".join(item.xpath('.//h3/a/@href')).strip()
-        desc = "".join(
-            item.xpath('.//span[contains(@class,"res-list-summary")]//text()')
-        ).strip()
-        if not href:
+    blocks = tree.xpath(
+        '//div[contains(@class,"res-list")] | //li[contains(@class,"res-list")]'
+    )
+    for block in blocks:
+        cls = " ".join(block.xpath('./@class'))
+        if any(mark in cls for mark in exclude_marks):
+            continue
+
+        anchor = block.xpath('.//a[contains(@href,"/jump?u=")] | .//a[@href]')
+        if not anchor:
+            continue
+        a = anchor[0]
+        href = a.get("href", "").strip()
+        title = "".join(a.xpath('.//text()')).strip()
+        if not title or not href:
             continue
 
         real_url = href
-        if "so.com/link" in href:
-            try:
-                redir = sess.get(href, headers=headers, timeout=8, allow_redirects=True)
-                m = re.search(
-                    r'location\.replace\(["\']([^"\']+)', redir.text
-                ) or re.search(r'URL=([^"\'>\s]+)', redir.text)
-                if m:
-                    real_url = m.group(1)
-            except Exception:
-                pass
+        qs = parse_qs(urlparse(href).query)
+        if qs.get("u"):
+            real_url = qs["u"][0]
+        elif not href.startswith("http"):
+            real_url = "https://m.so.com" + href
+
+        desc = "".join(block.xpath(
+            './/div[contains(@class,"summary")]//text() | '
+            './/p[contains(@class,"summary")]//text() | '
+            './/p[contains(@class,"g-ellipsis2")]//text()'
+        )).strip()
 
         results.append({
             "title": title,
