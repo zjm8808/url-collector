@@ -2,11 +2,12 @@
 """
 网址批量采集工具（原型）
 FastAPI 后端：提供关键词检索接口，托管前端单页。
-检索层可插拔：默认百度网页解析，可选必应网页解析 / Bing 官方 API / DuckDuckGo。
+检索层可插拔：默认头条网页解析，可选 360 / 必应网页解析 / 百度 / Bing 官方 API / DuckDuckGo。
 """
 import asyncio
 import re
 from typing import List, Dict, Any
+from urllib.parse import urlparse, parse_qs
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
@@ -19,7 +20,8 @@ from pydantic import BaseModel
 
 def _search_baidu(keyword: str, max_results: int) -> List[Dict[str, Any]]:
     """
-    百度网页解析源（默认，中文效果好，无需密钥）。
+    百度网页解析源。注意：在服务器/容器环境下百度常返回安全验证码页导致解析为空，
+    容器部署默认使用必应解析；本机住宅网络下中文检索效果较好。
     结果链接为 baidu.com/link?url= 跳转地址，需跟随重定向解析真实 URL。
     """
     import requests
@@ -77,6 +79,126 @@ def _search_baidu(keyword: str, max_results: int) -> List[Dict[str, Any]]:
             "url": real_url,
             "description": desc,
             "source": "baidu",
+        })
+        if len(results) >= max_results:
+            break
+    return results
+
+
+def _search_toutiao(keyword: str, max_results: int) -> List[Dict[str, Any]]:
+    """
+    头条搜索网页解析源（容器内中文检索可用，免密钥）。
+    结果链接为站内 /search/jump 跳转，其 url= 参数编码了目标地址，解码后使用。
+    """
+    import requests
+    from lxml import html as lxml_html
+
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+        ),
+        "Accept-Language": "zh-CN,zh;q=0.9",
+    }
+    resp = requests.get(
+        "https://so.toutiao.com/search/",
+        params={"keyword": keyword},
+        headers=headers,
+        timeout=12,
+    )
+    resp.raise_for_status()
+    tree = lxml_html.fromstring(resp.text)
+
+    results: List[Dict[str, Any]] = []
+    for a in tree.xpath('//a[contains(@class,"title")]'):
+        title = "".join(a.xpath('.//text()')).strip()
+        href = "".join(a.xpath('./@href')).strip()
+        if not href:
+            continue
+
+        target = href
+        jump_qs = parse_qs(urlparse(href).query)
+        if jump_qs.get("url"):
+            target = jump_qs["url"][0]
+        elif not href.startswith("http"):
+            target = "https://so.toutiao.com" + href
+
+        # zlink 包装内的 h5_url 即每条对应的真实文章/外链地址，二次解析取出
+        inner_qs = parse_qs(urlparse(target).query)
+        if inner_qs.get("h5_url"):
+            target = inner_qs["h5_url"][0]
+
+        card = a.xpath('./ancestor::div[1]')
+        desc = ""
+        if card:
+            desc = "".join(
+                card[0].xpath('.//p//text() | .//*[contains(@class,"abstract")]//text()')
+            ).strip()
+
+        results.append({
+            "title": title,
+            "url": target,
+            "description": desc,
+            "source": "toutiao",
+        })
+        if len(results) >= max_results:
+            break
+    return results
+
+
+def _search_360(keyword: str, max_results: int) -> List[Dict[str, Any]]:
+    """
+    360 搜索网页解析源（备选；部分网络下可用，容器 IP 可能被反爬拦截为空）。
+    结果链接为 so.com/link?m= 前端跳转地址，跳转页正文用
+    window.location.replace("真实地址") 内嵌目标 URL，据此正则解析真实链接。
+    """
+    import requests
+    from lxml import html as lxml_html
+
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+        ),
+        "Accept-Language": "zh-CN,zh;q=0.9",
+    }
+    sess = requests.Session()
+    resp = sess.get(
+        "https://www.so.com/s",
+        params={"q": keyword, "pn": max_results},
+        headers=headers,
+        timeout=12,
+    )
+    resp.raise_for_status()
+    tree = lxml_html.fromstring(resp.text)
+
+    results: List[Dict[str, Any]] = []
+    for item in tree.xpath('//li[contains(@class,"res-list")]'):
+        title = "".join(item.xpath('.//h3/a//text()')).strip()
+        href = "".join(item.xpath('.//h3/a/@href')).strip()
+        desc = "".join(
+            item.xpath('.//span[contains(@class,"res-list-summary")]//text()')
+        ).strip()
+        if not href:
+            continue
+
+        real_url = href
+        if "so.com/link" in href:
+            try:
+                redir = sess.get(href, headers=headers, timeout=8, allow_redirects=True)
+                m = re.search(
+                    r'location\.replace\(["\']([^"\']+)', redir.text
+                ) or re.search(r'URL=([^"\'>\s]+)', redir.text)
+                if m:
+                    real_url = m.group(1)
+            except Exception:
+                pass
+
+        results.append({
+            "title": title,
+            "url": real_url,
+            "description": desc,
+            "source": "360",
         })
         if len(results) >= max_results:
             break
@@ -174,8 +296,10 @@ def _search_bing_api(keyword: str, max_results: int) -> List[Dict[str, Any]]:
 
 
 SEARCH_PROVIDERS = {
-    "baidu": _search_baidu,
+    "toutiao": _search_toutiao,
+    "360": _search_360,
     "bing-web": _search_bing_web,
+    "baidu": _search_baidu,
     "bing": _search_bing_api,
     "duckduckgo": _search_ddg,
 }
@@ -193,10 +317,10 @@ def _normalize_url(url: str) -> str:
 def search_one(
     keyword: str,
     max_results: int = 20,
-    provider: str = "baidu",
+    provider: str = "toutiao",
 ) -> Dict[str, Any]:
     """检索单个关键词，返回去重后的结果。"""
-    provider_fn = SEARCH_PROVIDERS.get(provider, _search_baidu)
+    provider_fn = SEARCH_PROVIDERS.get(provider, _search_toutiao)
     try:
         raw = provider_fn(keyword, max_results)
     except Exception as exc:  # 数据源异常不中断整批，单条记录错误
@@ -226,7 +350,7 @@ STATIC_DIR = "static"
 class CollectRequest(BaseModel):
     keywords: List[str]
     max_results: int = 20
-    provider: str = "baidu"
+    provider: str = "toutiao"
     delay: float = 0.8  # 每个关键词之间的间隔（秒），避免触发限流
 
 

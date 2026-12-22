@@ -23,8 +23,10 @@
         <div>
           <label for="provider">数据源</label>
           <select id="provider">
-            <option value="baidu">百度网页解析（中文推荐，免密钥）</option>
+            <option value="toutiao">头条搜索（默认，容器内中文可用）</option>
+            <option value="360">360 搜索（部分网络可用）</option>
             <option value="bing-web">必应网页解析（英文/备选，免密钥）</option>
+            <option value="baidu">百度网页解析（本机网络可用，容器内可能触发验证码）</option>
             <option value="bing">Bing Web Search API（需配置密钥）</option>
             <option value="duckduckgo">DuckDuckGo（免费，部分网络不可达）</option>
           </select>
